@@ -99,6 +99,10 @@ public class InfiniteGameScreen extends Screen {
     private final Map<Entity,String> defeatIds = new IdentityHashMap<Entity,String>();
     private ParticleSystem particleSystem;
     private long gameStartTime;
+    /** Active play time in seconds (pause, shop and game over excluded); drives the background. */
+    private double elapsedPlaySeconds;
+    /** Time of the previous counted frame, or 0 when the clock must restart. */
+    private long lastTickNanos;
     private int lastCountdown = -1;
     /** Pause menu; P opens it during play (Esc still leaves the run). */
     private final PauseMenu pauseMenu = new PauseMenu();
@@ -160,6 +164,9 @@ public class InfiniteGameScreen extends Screen {
         this.screenFinishedCooldown = Core.getCooldown(SCREEN_CHANGE_INTERVAL);
         this.particleSystem = new ParticleSystem();
         this.gameStartTime = System.currentTimeMillis();
+        this.elapsedPlaySeconds = 0;
+        this.lastTickNanos = 0;
+        setBackgroundEndlessTime(0);
         this.lastCountdown = -1;
         this.inputDelay = Core.getCooldown(INPUT_DELAY);
         this.inputDelay.reset();
@@ -182,8 +189,12 @@ public class InfiniteGameScreen extends Screen {
     protected final void update() {
         super.update();
         // While paused, only the pause menu runs; the game stays frozen.
-        if (updatePause())
+        if (updatePause()) {
+            // The background clock stops while paused.
+            this.lastTickNanos = 0;
             return;
+        }
+        updateBackgroundClock();
         if (this.recordsService != null) {
             long now = System.currentTimeMillis();
             if (this.visibleAchievement == null || now >= this.achievementNoticeUntil) {
@@ -255,6 +266,27 @@ public class InfiniteGameScreen extends Screen {
 
         if (this.gameOver && this.screenFinishedCooldown.checkFinished())
             this.isRunning = false;
+    }
+
+    /**
+     * Advances the play-time clock and updates the background intensity.
+     * The clock only runs while the player can act, so the background gets
+     * more intense with the time actually played.
+     */
+    private void updateBackgroundClock() {
+        long now = System.nanoTime();
+        if (this.inputDelay.checkFinished() && !this.gameOver) {
+            if (this.lastTickNanos != 0) {
+                double dt = (now - this.lastTickNanos) / 1_000_000_000.0;
+                // Ignore long gaps (shop, window freeze) instead of counting them.
+                if (dt > 0 && dt < 0.25)
+                    this.elapsedPlaySeconds += dt;
+            }
+            this.lastTickNanos = now;
+        } else {
+            this.lastTickNanos = 0;
+        }
+        setBackgroundEndlessTime(this.elapsedPlaySeconds);
     }
 
     /** Leaves the run early; it counts as abandoned for the records. */
@@ -621,6 +653,9 @@ public class InfiniteGameScreen extends Screen {
             throw new IllegalArgumentException(
                     "Invalid Endless Shop resume arguments.");
         }
+
+        // The time spent in the Shop does not count for the background.
+        this.lastTickNanos = 0;
 
         // Preserve time remaining on active cooldowns.
         this.spawnCooldown.pauseFor(pausedMillis);
