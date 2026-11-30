@@ -42,11 +42,25 @@ public final class Starfield {
     /** Maximum opacity of the bodies: they are only a subtle decoration. */
     private static final float BODY_ALPHA = 0.28f;
 
-    /** Seconds a body takes to cross the whole screen. */
-    private static final double BODY_CROSSING_SECONDS = 100.0;
+    /**
+     * Speed of a body, as a fraction of the screen width per second.
+     * It is constant: a body always moves at the same slow pace, whatever
+     * the distance to its destination.
+     */
+    private static final double BODY_SPEED = 0.016;
 
-    /** Starting position (0..1) of a body that has just appeared. */
-    private static final double BODY_START_PROGRESS = 0.12;
+    /** Area (as screen fractions) where a body can start and stop. */
+    private static final double BODY_MIN_X = 0.15;
+    private static final double BODY_MAX_X = 0.85;
+    private static final double BODY_MIN_Y = 0.12;
+    private static final double BODY_MAX_Y = 0.55;
+
+    /** Minimum distance (as a fraction of the screen width) between a body
+     *  and its next destination, so it never hovers around one spot. */
+    private static final double BODY_MIN_TRAVEL = 0.3;
+
+    /** Arrival distance (in pixels) at which a new destination is picked. */
+    private static final double BODY_ARRIVAL_DISTANCE = 6.0;
 
     /** Number of points used to draw the spiral galaxy. */
     private static final int SPIRAL_POINTS = 800;
@@ -93,8 +107,15 @@ public final class Starfield {
      *  the stars are drawn, without background color or body. */
     private boolean levelConfigured;
 
-    /** Progress (0..1) of the current body along its path across the screen. */
-    private double bodyProgress = BODY_START_PROGRESS;
+    /** Current position of the body, in pixels. */
+    private double bodyX;
+    private double bodyY;
+    /** Current velocity of the body, in pixels per second. */
+    private double bodyVx;
+    private double bodyVy;
+    /** Destination the body is moving towards, in pixels. */
+    private double bodyTargetX;
+    private double bodyTargetY;
     /** Body shown during the previous update, to detect a body change. */
     private int lastBodyIndex;
 
@@ -131,6 +152,63 @@ public final class Starfield {
             farSize[i] = 0.012 + 0.025 * random.nextDouble();
             farAngle[i] = random.nextDouble() * Math.PI;
         }
+
+        // First body: random start position and first destination.
+        startNewBodyPath();
+    }
+
+    /**
+     * Places the body at a random position and picks a first destination.
+     * Called when a new body appears.
+     */
+    private void startNewBodyPath() {
+        bodyX = randomBodyX();
+        bodyY = randomBodyY();
+        pickBodyTarget();
+
+        // Start already moving towards the destination, at full speed.
+        double[] dir = directionToTarget();
+        double speed = BODY_SPEED * width;
+        bodyVx = dir[0] * speed;
+        bodyVy = dir[1] * speed;
+    }
+
+    /**
+     * Picks a random destination, far enough from the current position.
+     */
+    private void pickBodyTarget() {
+        double minTravel = BODY_MIN_TRAVEL * width;
+
+        // A few attempts are enough; keep the last one if none is far enough.
+        for (int attempt = 0; attempt < 10; attempt++) {
+            bodyTargetX = randomBodyX();
+            bodyTargetY = randomBodyY();
+            if (Math.hypot(bodyTargetX - bodyX, bodyTargetY - bodyY)
+                    >= minTravel) {
+                return;
+            }
+        }
+    }
+
+    private double randomBodyX() {
+        return width * (BODY_MIN_X
+                + random.nextDouble() * (BODY_MAX_X - BODY_MIN_X));
+    }
+
+    private double randomBodyY() {
+        return height * (BODY_MIN_Y
+                + random.nextDouble() * (BODY_MAX_Y - BODY_MIN_Y));
+    }
+
+    /** Unit vector from the body to its destination (zero if already there). */
+    private double[] directionToTarget() {
+        double dx = bodyTargetX - bodyX;
+        double dy = bodyTargetY - bodyY;
+        double length = Math.hypot(dx, dy);
+        if (length < 1e-6) {
+            return new double[] {0, 0};
+        }
+        return new double[] {dx / length, dy / length};
     }
 
     /**
@@ -189,13 +267,14 @@ public final class Starfield {
         stage += (targetStage - stage) * (1.0 - Math.exp(-dt * 2.0));
         intensity = (stage - 1.0) / (STAGE_COUNT - 1.0);
 
-        // The body slowly crosses the background; a new body restarts from the left.
+        // A new body appears at a random place with its own destination;
+        // otherwise the current body keeps moving towards its destination.
         int bodyIndex = currentBodyIndex();
         if (bodyIndex != lastBodyIndex) {
             lastBodyIndex = bodyIndex;
-            bodyProgress = BODY_START_PROGRESS;
+            startNewBodyPath();
         } else {
-            bodyProgress = (bodyProgress + dt / BODY_CROSSING_SECONDS) % 1.0;
+            moveBody(dt);
         }
 
         // Scroll speed grows with intensity; deeper stars move faster (parallax).
@@ -209,6 +288,29 @@ public final class Starfield {
                 y[i] %= height;
                 x[i] = random.nextInt(width);
             }
+        }
+    }
+
+    /**
+     * Moves the body towards its destination at a constant speed. The
+     * velocity is eased towards the desired direction, so a change of
+     * destination makes a smooth curve instead of a sharp turn.
+     */
+    private void moveBody(final double dt) {
+        double speed = BODY_SPEED * width;
+        double[] dir = directionToTarget();
+
+        double ease = 1.0 - Math.exp(-dt * 0.8);
+        bodyVx += (dir[0] * speed - bodyVx) * ease;
+        bodyVy += (dir[1] * speed - bodyVy) * ease;
+
+        bodyX += bodyVx * dt;
+        bodyY += bodyVy * dt;
+
+        // Destination reached: pick another random one.
+        if (Math.hypot(bodyTargetX - bodyX, bodyTargetY - bodyY)
+                < BODY_ARRIVAL_DISTANCE) {
+            pickBodyTarget();
         }
     }
 
@@ -292,22 +394,6 @@ public final class Starfield {
         return Math.max(1, Math.min(STAGE_COUNT, (int) Math.round(stage)));
     }
 
-    /**
-     * Horizontal half-width of a body, in drawing units, including rings,
-     * halo or rays. Used as an off-screen margin so a body fully leaves the
-     * screen before it comes back.
-     */
-    private static double bodyExtent(final int index) {
-        switch (index) {
-            case 1: return 0.8;
-            case 2: return 0.95;
-            case 3: return 1.25;
-            case 4: return 2.1;
-            case 5: return 3.0;
-            default: return 3.3;
-        }
-    }
-
     /** Draws the body of the current stage with its fade, position and opacity. */
     private void drawBody(final Graphics2D g) {
         int nearest = (int) Math.round(stage);
@@ -326,12 +412,9 @@ public final class Starfield {
         // Base size unit; every body is sized relative to the screen.
         double unit = Math.min(width, height) * 0.14;
 
-        // Path: left to right, descending slightly, with a small wobble.
-        // The body enters and leaves outside the screen.
-        double margin = bodyExtent(index) * unit;
-        double cx = -margin + bodyProgress * (width + 2 * margin);
-        double cy = height * (0.16 + 0.22 * bodyProgress)
-                + Math.sin(time * 0.15) * height * 0.015;
+        // The body stays on screen and slowly wanders between random places.
+        double cx = bodyX;
+        double cy = bodyY;
 
         // Draw the whole body with reduced opacity so it stays a background decoration.
         java.awt.Composite oldComposite = g.getComposite();
@@ -592,7 +675,7 @@ public final class Starfield {
     /**
      * Universe: covers the whole screen with drifting nebula clouds, small
      * distant galaxies and a pulsing central glow. Unlike the other bodies,
-     * it does not cross the screen.
+     * it does not move between places; it only drifts in place.
      */
     private void drawUniverse(final Graphics2D g) {
         // Base radius of the nebula clouds, and slow drift offsets.
