@@ -4,70 +4,71 @@ import java.awt.event.KeyEvent;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.Random;
-import campaign.CampaignStageData;
-import engine.DifficultyAdjustWhilePlaying;
-import entity.item.ChameleonHull;
-import entity.item.ItemManager;
-import entity.item.ShieldItem;
-import engine.Cooldown;
-import engine.CampaignUpgrades;
-import engine.Core;
-import engine.GameSettings;
-import engine.GameClock;
-import engine.GameState;
-import engine.GameplayConfig;
-import engine.ControlsConfig;
-import engine.LevelGameplayAdapter;
-import level.LevelDefinition;
-import level.WaveDefinition;
-import entity.Bullet;
+import java.util.Set;
+import java.util.UUID;
+
+import audio.AudioManager;
 import boss.BossEvent;
 import boss.BossEventListener;
 import boss.BossManager;
 import boss.BossSpawnRequest;
 import boss.BossStatus;
 import boss.LoggingBossEventListener;
+import campaign.CampaignStageData;
+import engine.CampaignUpgrades;
+import engine.ControlsConfig;
+import engine.Cooldown;
+import engine.Core;
+import engine.DifficultyAdjustWhilePlaying;
+import engine.GameClock;
+import engine.GameSettings;
+import engine.GameState;
+import engine.GameplayConfig;
+import engine.LevelGameplayAdapter;
 import entity.BonusEnemyManager;
 import entity.Boss;
 import entity.BossBullet;
+import entity.Bullet;
 import entity.BulletPool;
 import entity.BulletType;
-import vfx.ParticleSystem;
 import entity.EnemyShip;
 import entity.EnemyShipFormation;
 import entity.Entity;
 import entity.FallingObstacle;
+import entity.Grenade;
+import entity.GrenadeFragment;
 import entity.LoggingPlayerStatusListener;
-import entity.PlayerStatusListener;
-import entity.PlayerStatusEvent;
 import entity.PlayerStatus;
+import entity.PlayerStatusEvent;
+import entity.PlayerStatusListener;
 import entity.Ship;
 import entity.ShipType;
-import audio.AudioManager;
-import hud.FloatingScoreHud;
-import records.RunSession;
-import records.RecordsService;
-import records.Achievement;
+import entity.item.AnnihilatorItem;
+import entity.item.BuffHud;
+import entity.item.ChameleonHull;
+import entity.item.ClusterGrenadeItem;
+import entity.item.Hyperfire;
+import entity.item.ItemManager;
+import entity.item.OrbitalAnnihilator;
+import entity.item.ShieldItem;
+import entity.item.TwinCanon;
 import event.DefeatedEnemyType;
 import event.EnemyDefeatedEvent;
 import event.GameplayEventListener;
 import event.GameplayEventPublisher;
 import event.LevelCompletedEvent;
-import java.util.Map;
-import java.util.IdentityHashMap;
-import java.util.UUID;
-import entity.item.Hyperfire;
-import entity.item.OrbitalAnnihilator;
-import entity.Grenade;
-import entity.GrenadeFragment;
-import entity.item.AnnihilatorItem;
-import entity.item.BuffHud;
-import entity.item.ClusterGrenadeItem;
-import entity.item.TwinCanon;
+import hud.FloatingScoreHud;
+import level.LevelDefinition;
+import level.WaveDefinition;
+import records.Achievement;
+import records.RecordsService;
+import records.RunSession;
+import vfx.ParticleSystem;
 
 /**
  * Implements the game screen, where the action happens.
@@ -132,6 +133,22 @@ public class GameScreen extends Screen {
     private static final int MAX_GRENADE_DROPS_PER_LEVEL = 2;
     /** Chance that a destroyed enemy drops the Orbital Annihilator. */
     private static final double ANNIHILATOR_DROP_CHANCE = 0.05;
+    /** Chance for a destroyed enemy ship to drop the Energy Shield item. */
+    private static final double SHIELD_DROP_CHANCE = 0.15;
+    /** Time an achievement notice stays on screen, in milliseconds. */
+    private static final int ACHIEVEMENT_NOTICE_TIME = 3000;
+    /** Distance from the bottom of the screen to the player ship. */
+    private static final int SHIP_BOTTOM_OFFSET = 30;
+    /** Y position where the boss appears. */
+    private static final int BOSS_SPAWN_Y = 78;
+    /** Distance from the screen edges where the Twin Cannon can appear. */
+    private static final int TWIN_CANON_SPAWN_MARGIN = 30;
+    /** Sound played when an enemy ship explodes. */
+    private static final String ENEMY_EXPLOSION_SOUND = "audio/sfx/enemy_explosion.wav";
+    /** Sound played when a shield blocks a hit. */
+    private static final String SHIELD_BLOCK_SOUND = "audio/sfx/item_shield_block.wav";
+    /** Music played when the player is on their last life. */
+    private static final String URGENT_BGM = "audio/bgm/music_game_urgent.wav";
 
 	/** Time the defeated boss stays on screen as an explosion. */
 	private Cooldown bossExplosionCooldown;
@@ -141,16 +158,23 @@ public class GameScreen extends Screen {
 	/** Set of all bullets fired by the boss. */
 	private Set<BossBullet> bossBullets;
 
+    /** Spawns, moves and collects items, and manages the active buffs. */
     private ItemManager itemManager;
+    /** Random source for the Chameleon Hull drop. */
     private final Random itemDropRandom = new Random();
+	/** Random source for the falling obstacle position. */
 	private final Random obstacleRandom = new Random();
 	/** Active hazards; a set permits future expansion beyond one obstacle. */
 	private Set<FallingObstacle> fallingObstacles;
 	/** Time until the next falling hazard appears. */
 	private Cooldown fallingObstacleCooldown;
+    /** Whether the Chameleon Hull has dropped this level. */
     private boolean chameleonDroppedThisLevel = false;
+    /** Whether the Energy Shield item has dropped this level. */
     private boolean shieldDroppedThisLevel = false;
+    /** Whether Hyperfire has dropped this level. */
     private boolean hyperfireDroppedThisLevel = false;
+    /** Whether the Orbital Annihilator has dropped this level. */
     private boolean annihilatorDroppedThisLevel = false;
 
     /** Grenades launched by the player and not exploded yet. */
@@ -170,6 +194,7 @@ public class GameScreen extends Screen {
 
 	/** Player ship type selected before the stage started. */
 	private ShipType shipType;
+	/** Campaign shop upgrades applied to the player ship. */
 	private final CampaignUpgrades campaignUpgrades;
     /** Current game difficulty settings. */
     private GameSettings gameSettings;
@@ -197,8 +222,9 @@ public class GameScreen extends Screen {
     private ParticleSystem particleSystem = new ParticleSystem();
     /** Current score. */
     private int score;
+	/** Shows the points gained where an enemy was destroyed. */
 	private final FloatingScoreHud floatingScoreHud = new FloatingScoreHud();
-    /** Player lives left. */
+    /** Player's lives, shield and slow status. */
 	private PlayerStatus playerStatus;
 	/** State of the debug shield key on the previous frame. */
 	private boolean shieldDebugKeyWasDown;
@@ -220,11 +246,17 @@ public class GameScreen extends Screen {
     private long spaceHeldSince;
     /** Last countdown number that played a sound. */
     private int lastCountdown = -1;
+	/** Session the run is recorded under, or null for no records. */
 	private RunSession runSession;
+    /** Records service for defeats and achievements, or null if unavailable. */
     private RecordsService recordsService;
+    /** Achievement notice currently shown, or null. */
     private Achievement visibleAchievement;
+    /** Moment the current achievement notice disappears, in milliseconds. */
     private long achievementNoticeUntil;
+    /** Shared gameplay event bus that records, sounds and other systems subscribe to. */
     private final GameplayEventPublisher recordsEvents = new GameplayEventPublisher();
+    /** Defeat ID of each enemy, so the same enemy always keeps the same ID. */
     private final Map<EnemyShip,String> defeatIds = new IdentityHashMap<EnemyShip,String>();
     /** Separates the enemy type from the random part of a defeat ID. */
     static final String DEFEAT_ID_SEPARATOR = ":";
@@ -339,6 +371,18 @@ public class GameScreen extends Screen {
 	/**
 	 * Constructor for a single-wave stage that records its run.
 	 *
+	 * @param gameState
+	 * 			Current game state.
+	 * @param gameSettings
+	 * 			Current game settings.
+	 * @param bonusLife
+	 * 			Checks if a bonus life is awarded this level.
+	 * @param width
+	 * 			Screen width.
+	 * @param height
+	 * 			Screen height.
+	 * @param fps
+	 * 			Frames per second, frame rate at which the game is run.
 	 * @param runSession
 	 * 			Session the run is recorded under, or null for no records.
 	 */
@@ -353,6 +397,18 @@ public class GameScreen extends Screen {
 	/**
 	 * Constructor for a multi-wave stage that records its run.
 	 *
+	 * @param gameState
+	 * 			Current game state.
+	 * @param waves
+	 * 			Settings of each wave, in play order.
+	 * @param bonusLife
+	 * 			Checks if a bonus life is awarded this level.
+	 * @param width
+	 * 			Screen width.
+	 * @param height
+	 * 			Screen height.
+	 * @param fps
+	 * 			Frames per second, frame rate at which the game is run.
 	 * @param runSession
 	 * 			Session the run is recorded under, or null for no records.
 	 */
@@ -367,6 +423,23 @@ public class GameScreen extends Screen {
 	/**
 	 * Constructor for a single-wave stage played with a selected ship and
 	 * recorded under a run session.
+	 *
+	 * @param gameState
+	 * 			Current game state.
+	 * @param gameSettings
+	 * 			Current game settings.
+	 * @param bonusLife
+	 * 			Checks if a bonus life is awarded this level.
+	 * @param width
+	 * 			Screen width.
+	 * @param height
+	 * 			Screen height.
+	 * @param fps
+	 * 			Frames per second, frame rate at which the game is run.
+	 * @param shipType
+	 * 			Selected player ship type.
+	 * @param runSession
+	 * 			Session the run is recorded under, or null for no records.
 	 */
 	public GameScreen(final GameState gameState,
 					  final GameSettings gameSettings, final boolean bonusLife,
@@ -406,6 +479,12 @@ public class GameScreen extends Screen {
                 CampaignUpgrades.none());
     }
 
+    /**
+     * Constructor for a single-wave campaign stage with shop upgrades.
+     *
+     * @param campaignUpgrades
+     *            Upgrades bought in the campaign shop; must not be null.
+     */
     public GameScreen(final GameState gameState, final GameSettings gameSettings,
             final boolean bonusLife, final int width, final int height, final int fps,
             final ShipType shipType, final RunSession runSession,
@@ -414,7 +493,29 @@ public class GameScreen extends Screen {
                 width, height, fps, shipType, runSession, campaignUpgrades);
     }
 
-    /** Campaign-only entry point; legacy and custom-level constructors keep base stats. */
+    /**
+     * Campaign-only entry point; legacy and custom-level constructors keep
+     * base stats. Every other constructor reaches this one.
+     *
+     * @param gameState
+     *            Current game state.
+     * @param waves
+     *            Settings of each wave, in play order.
+     * @param bonusLife
+     *            Checks if a bonus life is awarded this level.
+     * @param width
+     *            Screen width.
+     * @param height
+     *            Screen height.
+     * @param fps
+     *            Frames per second, frame rate at which the game is run.
+     * @param shipType
+     *            Selected player ship type.
+     * @param runSession
+     *            Session the run is recorded under, or null for no records.
+     * @param campaignUpgrades
+     *            Upgrades bought in the campaign shop; must not be null.
+     */
     public GameScreen(final GameState gameState, final List<GameSettings> waves,
             final boolean bonusLife, final int width, final int height, final int fps,
             final ShipType shipType, final RunSession runSession,
@@ -460,7 +561,7 @@ public class GameScreen extends Screen {
         this.shipsDestroyed = gameState.getShipsDestroyed();
     }
 
-/** Validates every wave before allocating a screen or changing active gameplay. */
+	/** Validates every wave before allocating a screen or changing active gameplay. */
 	public static GameScreen forCustomLevel(final GameState state,
 			final LevelDefinition definition, final double difficultyMultiplier,
 			final int width, final int height, final int fps) {
@@ -487,13 +588,12 @@ public class GameScreen extends Screen {
 
 		enemyShipFormation = createFormation();
 
-		this.ship = new Ship(this.width / 2, this.height - 30,
+		this.ship = new Ship(this.width / 2, this.height - SHIP_BOTTOM_OFFSET,
 				this.shipType);
         this.campaignUpgrades.initializeShip(this.ship);
 		// The hangar colour has to go through setBaseColor: the ship resets
 		// its colour to the base one every frame once the damage flash is
 		// over, so a plain setColour is wiped back to the default green.
-		this.ship.setBaseColor(ShipCustomization.getColor());
 		this.ship.setBaseColor(ShipCustomization.getColor());
         this.itemManager = new ItemManager(this.height);
 
@@ -551,7 +651,7 @@ public class GameScreen extends Screen {
 		if (isBossLevel(this.level))
 			this.bossManager.spawn(new BossSpawnRequest(
 					bossTypeForLevel(this.level),
-					this.width / 2 - Boss.WIDTH / 2, 78,
+					this.width / 2 - Boss.WIDTH / 2, BOSS_SPAWN_Y,
 					this.level, 0));
 		this.bossExplosionCooldown = Core.getCooldown(BOSS_EXPLOSION_TIME);
 
@@ -567,7 +667,7 @@ public class GameScreen extends Screen {
 		// The last life is checked first, so the urgent track also plays on
 		// boss stages.
 		if (this.playerStatus.getLives() == 1) {
-			AudioManager.playBGM("audio/bgm/music_game_urgent.wav");
+			AudioManager.playBGM(URGENT_BGM);
 			this.isLowHealthBGM = true;
 		} else if (isBossLevel(this.level)) {
 			// Boss stages start the boss music right away, so it already plays
@@ -610,16 +710,7 @@ public class GameScreen extends Screen {
 		// While paused, only the pause menu runs; the game stays frozen.
 		if (updatePause())
 			return;
-		if (this.recordsService != null) {
-			long now = System.currentTimeMillis();
-			if (this.visibleAchievement == null || now >= this.achievementNoticeUntil) {
-				this.visibleAchievement = this.recordsService.pollNotification();
-				if (this.visibleAchievement != null) {
-					AudioManager.playSFX("audio/sfx/achievement_unlock.wav");
-				}
-				this.achievementNoticeUntil = this.visibleAchievement == null ? 0 : now + 3000;
-			}
-		}
+		updateAchievementNotice();
 
 		// Outside the input-delay check: a shield that runs out has to be
 		// announced even while the level is finishing.
@@ -636,53 +727,8 @@ public class GameScreen extends Screen {
                         this.runSession.getActiveDurationMillis(System.nanoTime()));
 
             if (!this.ship.isDestroyed()) {
-                boolean moveRight = inputManager.isKeyDown(
-                        ControlsConfig.getKey(ControlsConfig.RIGHT));
-                boolean moveLeft = inputManager.isKeyDown(
-                        ControlsConfig.getKey(ControlsConfig.LEFT));
-
-                boolean isRightBorder = this.ship.getPositionX()
-						+ this.ship.getWidth() + this.ship.getSpeed() > this.width - 1;
-                boolean isLeftBorder = this.ship.getPositionX()
-                        - this.ship.getSpeed() < 1;
-
-                if (moveRight && !isRightBorder) {
-                    this.ship.moveRight();
-                    clampShipPosition();
-                }
-                if (moveLeft && !isLeftBorder) {
-                    this.ship.moveLeft();
-                    clampShipPosition();
-                }
-
-
-                // Cross-Ship Upgrade: toggle Rapid Burst with B.
-                boolean rapidBurstKeyDown =
-                        inputManager.isKeyDown(KeyEvent.VK_B);
-
-                if (this.campaignUpgrades.hasRapidBurst()
-                        && this.shipType != ShipType.SPEEDSTER
-                        && rapidBurstKeyDown
-                        && !this.rapidBurstKeyPressed) {
-
-                    BulletType nextType;
-
-                    if (this.ship.getCurrentBulletType()
-                            == BulletType.RAPID) {
-
-                        // Restore the original weapon.
-                        nextType = this.shipType.getBulletType();
-
-                    } else {
-
-                        // Activate purchased Rapid Burst.
-                        nextType = BulletType.RAPID;
-                    }
-
-                    this.ship.setBulletType(nextType);
-                }
-
-                this.rapidBurstKeyPressed = rapidBurstKeyDown;
+                handleMovementInput();
+                handleRapidBurstToggle();
 
                 // Normal shooting using configured controls.
 				if (inputManager.isKeyDown(
@@ -696,17 +742,7 @@ public class GameScreen extends Screen {
 					}
 				}
 
-                // Hyperfire test activation with the H key, only with the
-                // debug keys enabled so normal play cannot get it for free.
-                if (DEBUG_KEYS) {
-                    boolean hyperfireKeyDown =
-                            inputManager.isKeyDown(KeyEvent.VK_H);
-                    if (hyperfireKeyDown && !this.hyperfireKeyPressed) {
-                        this.itemManager.getBuffManager().addBuff(
-                                new Hyperfire(0, 0), this.ship);
-                    }
-                    this.hyperfireKeyPressed = hyperfireKeyDown;
-                }
+                handleHyperfireDebugKey();
 
                 // Cluster Grenade launch with the G key. Ignored if G is
                 // also bound to movement or firing, so one press cannot do
@@ -719,45 +755,8 @@ public class GameScreen extends Screen {
                 }
                 this.grenadeKeyPressed = grenadeKeyDown;
 
-                // Orbital Annihilator charging mechanic.
-                if (inputManager.isKeyDown(KeyEvent.VK_SPACE)) {
-                    if (!this.annihilator.isReady()) {
-                        this.spaceHeldSince = 0;
-                    } else if (this.spaceHeldSince == 0) {
-                        this.spaceHeldSince = GameClock.currentTimeMillis();
-                    }
-
-                    if (this.spaceHeldSince != 0
-                            && this.level == OrbitalAnnihilator.REQUIRED_LEVEL
-							&& GameClock.currentTimeMillis() - this.spaceHeldSince >= ANNIHILATOR_HOLD_TIME) {
-                        this.annihilator.trigger();
-						// Charging stops the ship shooting, so a burst that
-						// is still owed is dropped rather than fired when
-						// the beam is over.
-						this.ship.cancelBurst();
-                    }
-                } else {
-                    this.spaceHeldSince = 0;
-                }
-
-				// Temporary: the shield has no in-game source until B5 adds
-				// the buff item, so it cannot be verified by playing without
-				// this key. Removed in that PR.
-				if (DEBUG_KEYS) {
-					boolean shieldKeyDown = inputManager
-							.isKeyDown(KeyEvent.VK_F2);
-					// Fires on the press, not every frame the key is held,
-					// so holding F2 cannot chain shields over the expiry and
-					// hide the very timing this key exists to show.
-					if (shieldKeyDown && !this.shieldDebugKeyWasDown) {
-						if (this.playerStatus.activateShield())
-							this.logger.info("Debug shield granted.");
-						else
-							this.logger.info("Debug shield refused (ship not "
-									+ "shield-capable).");
-					}
-					this.shieldDebugKeyWasDown = shieldKeyDown;
-				}
+                handleAnnihilatorCharge();
+                handleShieldDebugKey();
             } else {
                 // Cancel charging when the ship is destroyed.
                 this.annihilator.cancelCharge();
@@ -819,6 +818,122 @@ public class GameScreen extends Screen {
 
         if (this.levelFinished && this.screenFinishedCooldown.checkFinished())
             this.isRunning = false;
+    }
+
+    /** Shows the next achievement notice once the current one has expired. */
+    private void updateAchievementNotice() {
+        if (this.recordsService == null)
+            return;
+        long now = System.currentTimeMillis();
+        if (this.visibleAchievement == null || now >= this.achievementNoticeUntil) {
+            this.visibleAchievement = this.recordsService.pollNotification();
+            if (this.visibleAchievement != null) {
+                AudioManager.playSFX("audio/sfx/achievement_unlock.wav");
+            }
+            this.achievementNoticeUntil = this.visibleAchievement == null
+                    ? 0 : now + ACHIEVEMENT_NOTICE_TIME;
+        }
+    }
+
+    /** Moves the ship left or right with the configured keys. */
+    private void handleMovementInput() {
+        boolean moveRight = inputManager.isKeyDown(
+                ControlsConfig.getKey(ControlsConfig.RIGHT));
+        boolean moveLeft = inputManager.isKeyDown(
+                ControlsConfig.getKey(ControlsConfig.LEFT));
+
+        boolean isRightBorder = this.ship.getPositionX()
+                + this.ship.getWidth() + this.ship.getSpeed() > this.width - 1;
+        boolean isLeftBorder = this.ship.getPositionX()
+                - this.ship.getSpeed() < 1;
+
+        if (moveRight && !isRightBorder) {
+            this.ship.moveRight();
+            clampShipPosition();
+        }
+        if (moveLeft && !isLeftBorder) {
+            this.ship.moveLeft();
+            clampShipPosition();
+        }
+    }
+
+    /** Cross-Ship Upgrade: toggles Rapid Burst with B. */
+    private void handleRapidBurstToggle() {
+        boolean rapidBurstKeyDown = inputManager.isKeyDown(KeyEvent.VK_B);
+
+        if (this.campaignUpgrades.hasRapidBurst()
+                && this.shipType != ShipType.SPEEDSTER
+                && rapidBurstKeyDown
+                && !this.rapidBurstKeyPressed) {
+            BulletType nextType = this.ship.getCurrentBulletType() == BulletType.RAPID
+                    ? this.shipType.getBulletType() // Restore the original weapon.
+                    : BulletType.RAPID;             // Activate purchased Rapid Burst.
+            this.ship.setBulletType(nextType);
+        }
+
+        this.rapidBurstKeyPressed = rapidBurstKeyDown;
+    }
+
+    /**
+     * Hyperfire test activation with the H key, only with the debug keys
+     * enabled so normal play cannot get it for free.
+     */
+    private void handleHyperfireDebugKey() {
+        if (!DEBUG_KEYS)
+            return;
+        boolean hyperfireKeyDown = inputManager.isKeyDown(KeyEvent.VK_H);
+        if (hyperfireKeyDown && !this.hyperfireKeyPressed) {
+            this.itemManager.getBuffManager().addBuff(
+                    new Hyperfire(0, 0), this.ship);
+        }
+        this.hyperfireKeyPressed = hyperfireKeyDown;
+    }
+
+    /** Orbital Annihilator charging mechanic: hold space to fire the beam. */
+    private void handleAnnihilatorCharge() {
+        if (inputManager.isKeyDown(KeyEvent.VK_SPACE)) {
+            if (!this.annihilator.isReady()) {
+                this.spaceHeldSince = 0;
+            } else if (this.spaceHeldSince == 0) {
+                this.spaceHeldSince = GameClock.currentTimeMillis();
+            }
+
+            if (this.spaceHeldSince != 0
+                    && this.level == OrbitalAnnihilator.REQUIRED_LEVEL
+                    && GameClock.currentTimeMillis() - this.spaceHeldSince >= ANNIHILATOR_HOLD_TIME) {
+                this.annihilator.trigger();
+                // Charging stops the ship shooting, so a burst that
+                // is still owed is dropped rather than fired when
+                // the beam is over.
+                this.ship.cancelBurst();
+            }
+        } else {
+            this.spaceHeldSince = 0;
+        }
+    }
+
+    /**
+     * Debug key F2 grants the timed shield.
+     *
+     * <p>Temporary: the shield has no in-game source until B5 adds the buff
+     * item, so it cannot be verified by playing without this key. Removed
+     * in that PR.</p>
+     */
+    private void handleShieldDebugKey() {
+        if (!DEBUG_KEYS)
+            return;
+        boolean shieldKeyDown = inputManager.isKeyDown(KeyEvent.VK_F2);
+        // Fires on the press, not every frame the key is held, so holding F2
+        // cannot chain shields over the expiry and hide the very timing this
+        // key exists to show.
+        if (shieldKeyDown && !this.shieldDebugKeyWasDown) {
+            if (this.playerStatus.activateShield())
+                this.logger.info("Debug shield granted.");
+            else
+                this.logger.info("Debug shield refused (ship not "
+                        + "shield-capable).");
+        }
+        this.shieldDebugKeyWasDown = shieldKeyDown;
     }
 
 	/**
@@ -1005,7 +1120,7 @@ public class GameScreen extends Screen {
         if (!this.ship.isDestroyed())
             drawManager.drawPowerUpGlow(this.ship,
                     this.itemManager.getBuffManager()
-                            .getActiveBuffsRemainingTime());
+                                .getActiveBuffsRemainingTime());
 
 		EnemyShip bonusShip = this.bonusEnemyManager.getShip();
 		if (bonusShip != null)
@@ -1174,7 +1289,7 @@ public class GameScreen extends Screen {
                 this.fallingObstacleCooldown.reset();
                 if (!this.ship.isInvulnerable()) {
                     if (this.ship.isShieldActive()) {
-                        AudioManager.playSFX("audio/sfx/item_shield_block.wav");
+                        AudioManager.playSFX(SHIELD_BLOCK_SOUND);
                     } else {
                         AudioManager.playSFX("audio/sfx/obstacle_hit.wav");
                         this.playerStatus.applySlow(this.ship);
@@ -1199,7 +1314,7 @@ public class GameScreen extends Screen {
         Set<Bullet> recyclable = new HashSet<Bullet>();
         for (Bullet bullet : this.bullets) {
             if (bullet.isEnemyBullet()) {
-                if (checkCollision(bullet, this.ship) && !this.levelFinished) {
+                if (checkCollision(bullet, this.ship)) {
                     recyclable.add(bullet);
                     damagePlayer(1, "Hit on player ship");
                 }
@@ -1211,38 +1326,13 @@ public class GameScreen extends Screen {
                         if (!this.enemyShipFormation.hit(enemyShip))
                             break;
 
-                        AudioManager.playSFX("audio/sfx/enemy_explosion.wav");
-                        this.score += enemyShip.getPointValue();
-                        floatingScoreHud.show(enemyShip);
-                        this.shipsDestroyed++;
-                        recordEnemyDefeat(enemyShip);
-                        this.particleSystem.spawnEnemyExplosion(
-                                enemyShip.getPositionX()
-                                        + enemyShip.getWidth() / 2,
-                                enemyShip.getPositionY()
-                                        + enemyShip.getHeight() / 2);
+                        AudioManager.playSFX(ENEMY_EXPLOSION_SOUND);
+                        awardEnemyKill(enemyShip);
+                        spawnEnemyExplosionAt(enemyShip);
                         tryDropChameleonHull(enemyShip);
                         tryDropAnnihilator(enemyShip);
                         tryDropGrenade(enemyShip);
-
-                        // --- SHIELD ITEM DROP ---
-                        if (!this.shieldDroppedThisLevel
-                                && this.shipType.isShieldCapable()) {
-                            boolean shouldDrop = (Math.random() < 0.15)
-                                    || (this.enemyShipFormation.isEmpty());
-                            if (shouldDrop) {
-                                this.itemManager.spawnItem(
-                                        new ShieldItem(
-                                                enemyShip.getPositionX(),
-                                                enemyShip.getPositionY()
-                                        )
-                                );
-                                this.shieldDroppedThisLevel = true;
-                                this.logger.info("Shield item dropped from enemy ship at ("
-                                        + enemyShip.getPositionX() + ", "
-                                        + enemyShip.getPositionY() + ").");
-                            }
-                        }
+                        tryDropShield(enemyShip);
                         break;
                     }
                 }
@@ -1254,9 +1344,7 @@ public class GameScreen extends Screen {
                     floatingScoreHud.show(bonusShip);
                     this.score += this.bonusEnemyManager.destroy();
                     this.shipsDestroyed++;
-                    this.particleSystem.spawnEnemyExplosion(
-                            bonusShip.getPositionX() + bonusShip.getWidth() / 2,
-                            bonusShip.getPositionY() + bonusShip.getHeight() / 2);
+                    spawnEnemyExplosionAt(bonusShip);
                     tryDropChameleonHull(bonusShip);
                     tryDropHyperfire(bonusShip);
                     recyclable.add(bullet);
@@ -1288,7 +1376,7 @@ public class GameScreen extends Screen {
 
         Set<BossBullet> hitBossBullets = new HashSet<BossBullet>();
         for (BossBullet bossBullet : this.bossBullets) {
-            if (checkCollision(bossBullet, this.ship) && !this.levelFinished) {
+            if (checkCollision(bossBullet, this.ship)) {
                 hitBossBullets.add(bossBullet);
                 damagePlayer(bossBullet.getDamage(),
                         "Hit on player ship by the boss");
@@ -1307,10 +1395,7 @@ public class GameScreen extends Screen {
         for (EnemyShip enemyShip : this.enemyShipFormation) {
             if (!enemyShip.isDestroyed()
                     && OrbitalAnnihilator.hits(this.ship, enemyShip)) {
-                this.score += enemyShip.getPointValue();
-                floatingScoreHud.show(enemyShip);
-                this.shipsDestroyed++;
-                recordEnemyDefeat(enemyShip);
+                awardEnemyKill(enemyShip);
 
                 this.enemyShipFormation.destroy(enemyShip);
                 enemyDestroyed = true;
@@ -1319,7 +1404,7 @@ public class GameScreen extends Screen {
         }
 
         if (enemyDestroyed) {
-            AudioManager.playSFX("audio/sfx/enemy_explosion.wav");
+            AudioManager.playSFX(ENEMY_EXPLOSION_SOUND);
         }
 
 		EnemyShip bonusShip = this.bonusEnemyManager.getShip();
@@ -1375,7 +1460,7 @@ public class GameScreen extends Screen {
 			return false;
 		if (this.ship.isShieldActive()) {
 			this.logger.info("Shot absorbed by Energy Shield.");
-			AudioManager.playSFX("audio/sfx/item_shield_block.wav");
+			AudioManager.playSFX(SHIELD_BLOCK_SOUND);
 			// The Energy Shield belongs to Ship, so PlayerStatus cannot see
 			// this hit by itself. Announce it anyway, or a listener would
 			// hear a blocked hit only when the timed shield was the one that
@@ -1387,7 +1472,7 @@ public class GameScreen extends Screen {
 		// the hit lands at all; the effects below must not run otherwise.
         if (!this.playerStatus.takeDamage(damage)) {
             if (this.playerStatus.isShieldActive())
-                AudioManager.playSFX("audio/sfx/item_shield_block.wav");
+                AudioManager.playSFX(SHIELD_BLOCK_SOUND);
             return false;
         }
 		AudioManager.playSFX("audio/sfx/player_hit.wav");
@@ -1399,7 +1484,7 @@ public class GameScreen extends Screen {
 				this.ship.getPositionY() + this.ship.getHeight() / 2);
 		this.itemManager.getBuffManager().resetAllBuffs(this.ship);
 		if (this.playerStatus.getLives() == 1 && !this.isLowHealthBGM) {
-			AudioManager.playBGM("audio/bgm/music_game_urgent.wav");
+			AudioManager.playBGM(URGENT_BGM);
 			this.isLowHealthBGM = true;
 		}
 		this.logger.info(logMessage + ", " + this.playerStatus.getLives()
@@ -1432,11 +1517,6 @@ public class GameScreen extends Screen {
         return distanceX < maxDistanceX && distanceY < maxDistanceY;
     }
 
-    /**
-     * Checks if the stage was cleared.
-     *
-     * @return True if all enemies were defeated with the ship alive.
-     */
 	/**
 	 * Applies damage to the boss. Every attack that hurts the boss must go
 	 * through this method, so that the boss events are sent and the defeat
@@ -1547,6 +1627,11 @@ public class GameScreen extends Screen {
 		return false;
 	}
 
+    /**
+     * Checks if the stage was cleared.
+     *
+     * @return True if all enemies were defeated with the ship alive.
+     */
     public final boolean isStageCleared() {
         return this.stageCleared;
     }
@@ -1711,9 +1796,38 @@ public class GameScreen extends Screen {
     private void recordEnemyDefeat(final EnemyShip enemy) {
         if (this.runSession == null) return;
         String id = this.defeatIds.get(enemy);
-        if (id == null) { id=newDefeatId(enemy.getDefeatedType()); this.defeatIds.put(enemy,id); }
+        if (id == null) {
+            id = newDefeatId(enemy.getDefeatedType());
+            this.defeatIds.put(enemy, id);
+        }
         this.recordsEvents.publish(new EnemyDefeatedEvent(this.runSession.getRunId(),id,
                 enemy.getDefeatedType()));
+    }
+
+    /**
+     * Awards the score, floating score, kill count and defeat record for one
+     * destroyed enemy ship.
+     *
+     * @param enemy
+     *            Destroyed enemy ship.
+     */
+    private void awardEnemyKill(final EnemyShip enemy) {
+        this.score += enemy.getPointValue();
+        floatingScoreHud.show(enemy);
+        this.shipsDestroyed++;
+        recordEnemyDefeat(enemy);
+    }
+
+    /**
+     * Spawns an enemy explosion at the centre of an entity.
+     *
+     * @param entity
+     *            Entity that exploded.
+     */
+    private void spawnEnemyExplosionAt(final Entity entity) {
+        this.particleSystem.spawnEnemyExplosion(
+                entity.getPositionX() + entity.getWidth() / 2,
+                entity.getPositionY() + entity.getHeight() / 2);
     }
 
     /**
@@ -1726,6 +1840,11 @@ public class GameScreen extends Screen {
      */
     public GameplayEventPublisher getGameplayEvents() { return this.recordsEvents; }
 
+    /**
+     * Returns the ID of the run being recorded.
+     *
+     * @return Run ID, or null if this stage is not recorded.
+     */
     public String getActiveRunId() { return this.runSession == null ? null : this.runSession.getRunId(); }
 
     /** Keep the extra movement inside the existing playfield borders. */
@@ -1816,10 +1935,7 @@ public class GameScreen extends Screen {
         boolean enemyDestroyed = false;
         for (EnemyShip enemy : this.enemyShipFormation) {
             if (!enemy.isDestroyed() && checkCollision(this.ship, enemy)) {
-                this.score += enemy.getPointValue();
-                floatingScoreHud.show(enemy);
-                this.shipsDestroyed++;
-				recordEnemyDefeat(enemy);
+                awardEnemyKill(enemy);
 
                 this.enemyShipFormation.destroy(enemy);
                 enemyDestroyed = true;
@@ -1827,7 +1943,7 @@ public class GameScreen extends Screen {
             }
         }
         if (enemyDestroyed) {
-            AudioManager.playSFX("audio/sfx/enemy_explosion.wav");
+            AudioManager.playSFX(ENEMY_EXPLOSION_SOUND);
         }
 
 		EnemyShip bonusShip = this.bonusEnemyManager.getShip();
@@ -1852,7 +1968,7 @@ public class GameScreen extends Screen {
                         >= TwinCanon.SPAWN_KILLS) {
             this.twinCanonSpawned = true;
             this.twinCanonItem = new TwinCanon(
-                    30 + (int) (Math.random() * (this.width - 60)),
+                    TWIN_CANON_SPAWN_MARGIN + (int) (Math.random() * (this.width - 2 * TWIN_CANON_SPAWN_MARGIN)),
                     SEPARATION_LINE_HEIGHT);
         }
 
@@ -1908,6 +2024,34 @@ public class GameScreen extends Screen {
                     this.annihilator));
             this.annihilatorDroppedThisLevel = true;
             this.logger.info("Orbital Annihilator dropped from enemy ship.");
+        }
+    }
+
+    /**
+     * Each destroyed enemy ship has a chance to drop the Energy Shield item,
+     * at most once per level, and the last enemy of the formation always
+     * drops it if it has not dropped yet. Only for shield-capable ships.
+     *
+     * @param enemyShip
+     *            Destroyed enemy ship.
+     */
+    private void tryDropShield(final EnemyShip enemyShip) {
+        if (!this.shieldDroppedThisLevel
+                && this.shipType.isShieldCapable()) {
+            boolean shouldDrop = (Math.random() < SHIELD_DROP_CHANCE)
+                    || (this.enemyShipFormation.isEmpty());
+            if (shouldDrop) {
+                this.itemManager.spawnItem(
+                        new ShieldItem(
+                                enemyShip.getPositionX(),
+                                enemyShip.getPositionY()
+                        )
+                );
+                this.shieldDroppedThisLevel = true;
+                this.logger.info("Shield item dropped from enemy ship at ("
+                        + enemyShip.getPositionX() + ", "
+                        + enemyShip.getPositionY() + ").");
+            }
         }
     }
 
@@ -1974,17 +2118,10 @@ public class GameScreen extends Screen {
                 for (EnemyShip enemyShip : this.enemyShipFormation)
                     if (!enemyShip.isDestroyed()
                             && checkCollision(fragment, enemyShip)) {
-                        this.score += enemyShip.getPointValue();
-                        floatingScoreHud.show(enemyShip);
-                        this.shipsDestroyed++;
-                        recordEnemyDefeat(enemyShip);
+                        awardEnemyKill(enemyShip);
                         this.enemyShipFormation.destroy(enemyShip);
                         enemyDestroyed = true;
-                        this.particleSystem.spawnEnemyExplosion(
-                                enemyShip.getPositionX()
-                                        + enemyShip.getWidth() / 2,
-                                enemyShip.getPositionY()
-                                        + enemyShip.getHeight() / 2);
+                        spawnEnemyExplosionAt(enemyShip);
                         tryDropGrenade(enemyShip);
                         tryDropChameleonHull(enemyShip);
                         used = true;
@@ -1998,9 +2135,7 @@ public class GameScreen extends Screen {
                     floatingScoreHud.show(bonusShip);
                     this.score += this.bonusEnemyManager.destroy();
                     this.shipsDestroyed++;
-                    this.particleSystem.spawnEnemyExplosion(
-                            bonusShip.getPositionX() + bonusShip.getWidth() / 2,
-                            bonusShip.getPositionY() + bonusShip.getHeight() / 2);
+                    spawnEnemyExplosionAt(bonusShip);
                     tryDropChameleonHull(bonusShip);
                     tryDropHyperfire(bonusShip);
                     used = true;
@@ -2013,7 +2148,7 @@ public class GameScreen extends Screen {
         this.fragments.removeAll(expired);
 
         if (enemyDestroyed) {
-            AudioManager.playSFX("audio/sfx/enemy_explosion.wav");
+            AudioManager.playSFX(ENEMY_EXPLOSION_SOUND);
         }
     }
 }
