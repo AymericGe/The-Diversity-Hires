@@ -466,21 +466,39 @@ public final class FileManager {
 	public PlayerAssetsState loadPlayerAssets(final Path sourcePath) throws IOException {
 		Path target = (sourcePath != null) ? sourcePath : resolveStoragePath(ASSETS_FILENAME);
 
-		// Only a genuinely missing file produces the default state
+		// Only a genuinely missing file produces the default state.
 		if (!Files.exists(target)) {
 			logger.info("Save file not found at " + target + ". Returning default initial state.");
 			return new PlayerAssetsState(0, Collections.<String>emptySet(),
 					Collections.<String, Integer>emptyMap());
 		}
 
+		Properties properties = readPlayerAssetsProperties(target);
+		validatePlayerAssetsVersion(properties);
+		int balance = parsePlayerAssetsBalance(properties);
+		Set<String> unlockedIds = parseUnlockedContentIds(properties);
+		Map<String, Integer> itemQuantities = parseItemQuantities(properties);
+
+		try {
+			return new PlayerAssetsState(balance, unlockedIds, itemQuantities);
+		} catch (IllegalArgumentException e) {
+			throw new IOException("Invalid asset state invariant: " + e.getMessage(), e);
+		}
+	}
+
+	/** Reads the properties file and wraps malformed properties as an IOException. */
+	private static Properties readPlayerAssetsProperties(final Path target) throws IOException {
 		Properties properties = new Properties();
 		try (InputStream is = Files.newInputStream(target)) {
 			properties.load(is);
 		} catch (IllegalArgumentException e) {
 			throw new IOException("Malformed properties formatting in save file: " + e.getMessage(), e);
 		}
+		return properties;
+	}
 
-		// 1. Validate format version
+	/** Validates the required save-file format version. */
+	private static void validatePlayerAssetsVersion(final Properties properties) throws IOException {
 		String version = properties.getProperty("version");
 		if (version == null) {
 			throw new IOException("Missing required property: 'version'");
@@ -488,8 +506,10 @@ public final class FileManager {
 		if (!FORMAT_VERSION.equals(version.trim())) {
 			throw new IOException("Unsupported format version: '" + version + "'");
 		}
+	}
 
-		// 2. Validate balance
+	/** Parses the balance, rejecting missing, malformed, or negative values. */
+	private static int parsePlayerAssetsBalance(final Properties properties) throws IOException {
 		String balanceStr = properties.getProperty("balance");
 		if (balanceStr == null) {
 			throw new IOException("Missing required property: 'balance'");
@@ -503,8 +523,11 @@ public final class FileManager {
 		if (balance < 0) {
 			throw new IOException("Balance cannot be negative: " + balance);
 		}
+		return balance;
+	}
 
-		// 3. Validate unlockedContentIds
+	/** Parses the unlocked IDs while preserving strict decoding and duplicate checks. */
+	private static Set<String> parseUnlockedContentIds(final Properties properties) throws IOException {
 		String unlocksRaw = properties.getProperty("unlockedContentIds");
 		if (unlocksRaw == null) {
 			throw new IOException("Missing required property: 'unlockedContentIds'");
@@ -530,8 +553,11 @@ public final class FileManager {
 				}
 			}
 		}
+		return unlockedIds;
+	}
 
-		// 4. Validate itemQuantities
+	/** Parses owned item quantities without relaxing validation. */
+	private static Map<String, Integer> parseItemQuantities(final Properties properties) throws IOException {
 		String itemsRaw = properties.getProperty("itemQuantities");
 		if (itemsRaw == null) {
 			throw new IOException("Missing required property: 'itemQuantities'");
@@ -573,11 +599,7 @@ public final class FileManager {
 				}
 			}
 		}
-
-		try {
-			return new PlayerAssetsState(balance, unlockedIds, itemQuantities);
-		} catch (IllegalArgumentException e) {
-			throw new IOException("Invalid asset state invariant: " + e.getMessage(), e);
-		}
+		return itemQuantities;
 	}
+
 }
