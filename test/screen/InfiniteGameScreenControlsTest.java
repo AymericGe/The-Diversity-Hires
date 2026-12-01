@@ -87,6 +87,29 @@ public final class InfiniteGameScreenControlsTest {
             key(quitting, KeyEvent.VK_ESCAPE, false);
         }
         check(!quitting.isRunning, "Escape no longer exits the run");
+
+        // O opens the shop when it is free.
+        InfiniteGameScreen shopping = screen();
+        hold(shopping, KeyEvent.VK_O);
+        check(shopRequested(shopping) && !shopping.isRunning,
+                "Free O key did not open the shop");
+
+        // Hotkeys bound to a control are turned off, so firing cannot
+        // also open the shop or switch weapons.
+        ControlsConfig.setKey(ControlsConfig.FIRE, KeyEvent.VK_O);
+        check(InfiniteGameScreen.isKeyBoundElsewhere(KeyEvent.VK_O),
+                "O bound to fire was not detected");
+        InfiniteGameScreen clash = screen();
+        hold(clash, KeyEvent.VK_O);
+        check(!shopRequested(clash) && clash.isRunning,
+                "Fire bound to O opened the shop");
+        check(clash.getGameState().getBulletsShot() == 1,
+                "Fire bound to O did not shoot");
+        ControlsConfig.setKey(ControlsConfig.FIRE, KeyEvent.VK_B);
+        check(InfiniteGameScreen.isKeyBoundElsewhere(KeyEvent.VK_B),
+                "B bound to fire was not detected");
+        check(!InfiniteGameScreen.isKeyBoundElsewhere(KeyEvent.VK_O),
+                "Free O key reported as bound");
         System.out.println("Infinite Mode controls checks passed.");
     }
 
@@ -101,6 +124,25 @@ public final class InfiniteGameScreenControlsTest {
         Field field = InfiniteGameScreen.class.getDeclaredField("ship");
         field.setAccessible(true);
         return (Ship) field.get(screen);
+    }
+
+    /** Runs one full update frame with the key held down. */
+    private static void hold(final InfiniteGameScreen screen, final int code) {
+        screen.inputDelay = Core.getCooldown(0);
+        screen.isRunning = true;
+        key(screen, code, true);
+        try {
+            screen.update();
+        } finally {
+            key(screen, code, false);
+        }
+    }
+
+    private static boolean shopRequested(final InfiniteGameScreen screen)
+            throws Exception {
+        Field field = InfiniteGameScreen.class.getDeclaredField("shopRequested");
+        field.setAccessible(true);
+        return field.getBoolean(screen);
     }
 
     private static void press(final InfiniteGameScreen screen, final int code) {
