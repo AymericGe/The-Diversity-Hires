@@ -12,6 +12,7 @@ import java.awt.geom.AffineTransform;
 import java.awt.geom.Arc2D;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Point2D;
+import java.awt.image.BufferedImage;
 import java.util.Random;
 
 /**
@@ -37,7 +38,7 @@ public final class Starfield {
     private static final int STAGE_COUNT = 7;
 
     /** Endless mode: seconds needed to go from one stage to the next. */
-    private static final double ENDLESS_SECONDS_PER_STAGE = 45.0;
+    public static final double ENDLESS_SECONDS_PER_STAGE = 45.0;
 
     /** Maximum opacity of the bodies: they are only a subtle decoration. */
     private static final float BODY_ALPHA = 0.28f;
@@ -69,6 +70,18 @@ public final class Starfield {
 
     /** Fully transparent color, used as the outer end of gradients. */
     private static final Color CLEAR = new Color(0, 0, 0, 0);
+
+    /**
+     * Nebula clouds of the Universe stage, one row per cloud:
+     * {x, y (screen fractions), radius factor, red, green, blue, alpha}.
+     */
+    private static final double[][] NEBULA_CLOUDS = {
+            {0.25, 0.30, 1.0, 120, 40, 180, 90},
+            {0.75, 0.25, 0.9, 40, 90, 210, 80},
+            {0.55, 0.70, 1.1, 210, 50, 120, 75},
+            {0.15, 0.80, 0.8, 50, 170, 200, 60},
+            {0.85, 0.75, 0.8, 150, 60, 200, 65}
+    };
 
     private final int width;
     private final int height;
@@ -118,6 +131,14 @@ public final class Starfield {
     private double bodyTargetY;
     /** Body shown during the previous update, to detect a body change. */
     private int lastBodyIndex;
+
+    /**
+     * Pre-rendered nebula clouds of the Universe stage, in the same order as
+     * NEBULA_CLOUDS. Drawing five full-size radial gradients every frame is
+     * slow, so each cloud is rendered once, on first use, and then only
+     * copied to the screen at its current position.
+     */
+    private BufferedImage[] cloudImages;
 
     public Starfield(final int width, final int height) {
         this.width = width;
@@ -673,36 +694,66 @@ public final class Starfield {
     }
 
     /**
+     * Renders every nebula cloud once into its own transparent image.
+     * Each image holds one radial gradient fading to transparent at its edge,
+     * exactly what used to be painted every frame.
+     */
+    private void buildCloudImages() {
+        // Base radius of the nebula clouds.
+        double big = Math.max(width, height) * 0.55;
+
+        cloudImages = new BufferedImage[NEBULA_CLOUDS.length];
+        for (int i = 0; i < NEBULA_CLOUDS.length; i++) {
+            double[] c = NEBULA_CLOUDS[i];
+            double radius = big * c[2];
+            int size = (int) Math.ceil(2 * radius);
+            double center = size / 2.0;
+
+            BufferedImage image = new BufferedImage(size, size,
+                    BufferedImage.TYPE_INT_ARGB);
+            Graphics2D ig = image.createGraphics();
+            try {
+                ig.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+                        RenderingHints.VALUE_ANTIALIAS_ON);
+                radial(ig, center, center, radius, new float[] {0f, 1f},
+                        new Color[] {new Color((int) c[3], (int) c[4],
+                                (int) c[5], (int) c[6]), CLEAR},
+                        circle(center, center, radius));
+            } finally {
+                ig.dispose();
+            }
+            cloudImages[i] = image;
+        }
+    }
+
+    /**
      * Universe: covers the whole screen with drifting nebula clouds, small
      * distant galaxies and a pulsing central glow. Unlike the other bodies,
      * it does not move between places; it only drifts in place.
      */
     private void drawUniverse(final Graphics2D g) {
-        // Base radius of the nebula clouds, and slow drift offsets.
-        double big = Math.max(width, height) * 0.55;
+        // Slow drift offsets, shared by the nebula clouds.
         double sway = Math.sin(time * 0.12);
         double sway2 = Math.cos(time * 0.09);
 
-        // Nebula clouds: {x, y (screen fractions), radius factor, R, G, B, alpha}.
-        double[][] clouds = {
-                {0.25, 0.30, 1.0, 120, 40, 180, 90},
-                {0.75, 0.25, 0.9, 40, 90, 210, 80},
-                {0.55, 0.70, 1.1, 210, 50, 120, 75},
-                {0.15, 0.80, 0.8, 50, 170, 200, 60},
-                {0.85, 0.75, 0.8, 150, 60, 200, 65}
-        };
+        // Build the cached cloud images the first time this stage is drawn.
+        if (cloudImages == null) {
+            buildCloudImages();
+        }
+
         // Even and odd clouds drift in opposite phases.
-        for (int i = 0; i < clouds.length; i++) {
-            double[] c = clouds[i];
+        for (int i = 0; i < NEBULA_CLOUDS.length; i++) {
+            double[] c = NEBULA_CLOUDS[i];
             double ox = (i % 2 == 0 ? sway : sway2) * width * 0.03;
             double oy = (i % 2 == 0 ? sway2 : sway) * height * 0.03;
-            double ccx = c[0] * width + ox;
-            double ccy = c[1] * height + oy;
-            double rad = big * c[2];
-            radial(g, ccx, ccy, rad, new float[] {0f, 1f},
-                    new Color[] {new Color((int) c[3], (int) c[4], (int) c[5],
-                            (int) c[6]), CLEAR},
-                    circle(ccx, ccy, rad));
+            BufferedImage image = cloudImages[i];
+
+            // The image is centered on the cloud position.
+            int imageX = (int) Math.round(c[0] * width + ox
+                    - image.getWidth() / 2.0);
+            int imageY = (int) Math.round(c[1] * height + oy
+                    - image.getHeight() / 2.0);
+            g.drawImage(image, imageX, imageY, null);
         }
 
         // Small distant galaxies: flattened glowing ellipses, each rotated
