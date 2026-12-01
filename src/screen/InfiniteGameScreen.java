@@ -54,6 +54,13 @@ public class InfiniteGameScreen extends Screen {
     private static final int ENEMY_BULLET_SPEED = 4;
     private static final double ENEMY_FIRE_CHANCE = 0.003;
 
+    /** Opens the Endless Shop. Ignored if bound to movement or firing. */
+    private static final int SHOP_KEY = KeyEvent.VK_O;
+    /** Toggles Rapid Burst. Ignored if bound to movement or firing. */
+    private static final int RAPID_BURST_KEY = KeyEvent.VK_B;
+    /** Leaves the run. It cannot be bound to a control. */
+    private static final int LEAVE_KEY = KeyEvent.VK_ESCAPE;
+
     private int getEnemyBulletSpeed() {
         return (int) DifficultyAdjustWhilePlaying.getInstance().adjustEnemyBulletSpeed(ENEMY_BULLET_SPEED);
     }
@@ -78,13 +85,13 @@ public class InfiniteGameScreen extends Screen {
     /** Whether the player requested the Endless Shop. */
     private boolean shopRequested;
 
-    /** Prevents opening the Shop repeatedly while holding O. */
+    /** Prevents opening the Shop repeatedly while holding the shop key. */
     private boolean shopKeyHeld;
 
     /** Prevents Esc from abandoning the run after closing Shop. */
     private boolean ignoreEscapeUntilRelease;
 
-    /** Prevents repeated Rapid Burst switching while holding B. */
+    /** Prevents repeated Rapid Burst switching while holding its key. */
     private boolean rapidBurstKeyHeld;
 
     /** Upgrades owned during this Endless run. */
@@ -211,9 +218,10 @@ public class InfiniteGameScreen extends Screen {
 
         if (this.inputDelay.checkFinished() && !this.gameOver) {
 
-            // Open the Shop once per O key press.
-            boolean shopKeyDown =
-                    inputManager.isKeyDown(KeyEvent.VK_O);
+            // Open the Shop once per shop key press. Ignored if the key is
+            // also bound to movement or firing, so a shot cannot open it.
+            boolean shopKeyDown = !isKeyBoundElsewhere(SHOP_KEY)
+                    && inputManager.isKeyDown(SHOP_KEY);
 
             boolean openShop =
                     shopKeyDown && !this.shopKeyHeld;
@@ -231,7 +239,7 @@ public class InfiniteGameScreen extends Screen {
                 recordsService.activeDuration(runSession.getRunId(), runSession.getActiveDurationMillis(System.nanoTime()));
 
             boolean escapeDown =
-                    inputManager.isKeyDown(KeyEvent.VK_ESCAPE);
+                    inputManager.isKeyDown(LEAVE_KEY);
 
             // After closing the Shop, ignore Esc until it has been released.
             if (this.ignoreEscapeUntilRelease && !escapeDown) {
@@ -354,8 +362,9 @@ public class InfiniteGameScreen extends Screen {
             return;
 
         // Switch between original weapon and purchased Rapid Burst.
-        boolean burstKeyDown =
-                inputManager.isKeyDown(KeyEvent.VK_B);
+        // Ignored if the key is also bound to movement or firing.
+        boolean burstKeyDown = !isKeyBoundElsewhere(RAPID_BURST_KEY)
+                && inputManager.isKeyDown(RAPID_BURST_KEY);
 
         if (this.activeUpgrades.hasRapidBurst()
                 && this.selectedShipType != ShipType.SPEEDSTER
@@ -400,6 +409,19 @@ public class InfiniteGameScreen extends Screen {
             if (burstFired > 0)
                 AudioManager.playSFX("audio/sfx/player_shoot.wav");
         }
+    }
+
+    /**
+     * Checks whether a hotkey is also bound to movement or firing.
+     *
+     * @param keyCode
+     *            Key to check.
+     * @return True if the key is used by another control.
+     */
+    static boolean isKeyBoundElsewhere(final int keyCode) {
+        return ControlsConfig.getKey(ControlsConfig.LEFT) == keyCode
+                || ControlsConfig.getKey(ControlsConfig.RIGHT) == keyCode
+                || ControlsConfig.getKey(ControlsConfig.FIRE) == keyCode;
     }
 
     private void spawnEnemy() {
