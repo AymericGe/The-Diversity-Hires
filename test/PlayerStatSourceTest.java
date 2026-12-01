@@ -11,6 +11,7 @@ import entity.BulletType;
 import entity.PlayerStatus;
 import entity.Ship;
 import entity.ShipType;
+import entity.ShipWeapon;
 import screen.GameScreen;
 
 /** Small standalone regression checks for the B2 ship-stat changes. */
@@ -61,9 +62,11 @@ public final class PlayerStatSourceTest {
 
 	private static void setNextShotTime(final Ship ship, final long timeValue)
 			throws Exception {
-		Field nextShotTime = Ship.class.getDeclaredField("nextShotTime");
+		Field weapon = Ship.class.getDeclaredField("weapon");
+		weapon.setAccessible(true);
+		Field nextShotTime = ShipWeapon.class.getDeclaredField("nextShotTime");
 		nextShotTime.setAccessible(true);
-		nextShotTime.setLong(ship, timeValue);
+		nextShotTime.setLong(weapon.get(ship), timeValue);
 	}
 
 	private static void checkCooldownValidation() {

@@ -87,14 +87,21 @@ public final class BurstCancellationTest {
 
 	/** Brings the burst's next shot forward, instead of waiting for it. */
 	private static void allowNextShot(final Ship ship) throws Exception {
-		Field field = Ship.class.getDeclaredField("nextShotTime");
+		Field field = ShipWeapon.class.getDeclaredField("nextShotTime");
 		field.setAccessible(true);
-		field.setLong(ship, 0L);
+		field.setLong(weaponOf(ship), 0L);
+	}
+
+	/** The weapon the ship delegates to; the burst state lives in it. */
+	private static Object weaponOf(final Ship ship) throws Exception {
+		Field field = Ship.class.getDeclaredField("weapon");
+		field.setAccessible(true);
+		return field.get(ship);
 	}
 
 	private static int owed(final Ship ship) throws Exception {
-		Field field = Ship.class.getDeclaredField("remainingShots");
+		Field field = ShipWeapon.class.getDeclaredField("remainingShots");
 		field.setAccessible(true);
-		return field.getInt(ship);
+		return field.getInt(weaponOf(ship));
 	}
 }
