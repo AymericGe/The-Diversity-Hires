@@ -19,24 +19,6 @@ public class Ship extends Entity {
     /** Type of this ship, which supplies its speed, fire rate and lives. */
     private final ShipType shipType;
 
-    /** Time between shots, taken from the ship type. */
-    private int shootingInterval;
-
-    /** Baseline time between shots, before any buff changes it. */
-    private int baseShootingInterval;
-
-    /** Bullet type the ship is currently firing. */
-    private BulletType currentBulletType = BulletType.NORMAL;
-
-    /** Bullets still owed by an in-flight RAPID burst. */
-    private int remainingShots = 0;
-
-    /** Time the next bullet of a burst may be fired. */
-    private long nextShotTime = 0;
-
-    /** Speed of the bullets shot by the ship, from the bullet type. */
-    private int bulletSpeed = BulletType.NORMAL.getSpeed();
-
     /** Movement of the ship for each unit of time, from the ship type. */
     private int speed;
 
@@ -46,28 +28,8 @@ public class Ship extends Entity {
     /** Number of times the current stats have explicitly been restored. */
     private long baseStatsRestoreVersion;
 
-    /** Whether the Hyperfire buff is currently enabled. */
-    private boolean hyperfireEnabled = false;
-
-    /** Heat of the gun; shooting constantly overheats and jams it. */
-    private final WeaponHeat weaponHeat = new WeaponHeat();
-
-    /** Distance from the ship center to each barrel of the Twin Cannon. */
-    private static final int TWIN_CANNON_OFFSET = 8;
-    /** Minimum time between two grenade launches. */
-    private static final int GRENADE_COOLDOWN = 800;
-    /** Maximum number of grenades the ship can carry. */
-    private static final int MAX_GRENADES = 1;
-
-    /** Whether the Twin Cannon buff (double barrel) is currently active. */
-    private boolean twinCannonActive = false;
-    /** Grenades left (given by the Cluster Grenade item). */
-    private int grenadeCount = 0;
-    /** Minimum time between two grenade launches. */
-    private Cooldown grenadeCooldown;
-
-    /** Time of the last shot. */
-    private long lastShotTime = 0;
+    /** Weapon of this ship: fire rate, bullets, grenades and heat. */
+    private final ShipWeapon weapon;
 
     /** Time spent inactive between hits. */
     private Cooldown destructionCooldown;
@@ -142,7 +104,7 @@ public class Ship extends Entity {
      *                  Selected ship type, source of speed, fire rate and lives.
      */
     public Ship(final int positionX, final int positionY,
-            final ShipType shipType) {
+                final ShipType shipType) {
         super(positionX, positionY, 13 * 2, 8 * 2, Color.GREEN);
 
         if (shipType == null)
@@ -151,16 +113,12 @@ public class Ship extends Entity {
         this.shipType = shipType;
         this.baseSpeed = shipType.getSpeed();
         this.speed = this.baseSpeed;
-        this.baseShootingInterval = shipType.getShootingInterval();
-        this.shootingInterval = this.baseShootingInterval;
-        this.currentBulletType = shipType.getBulletType();
-        this.bulletSpeed = this.currentBulletType.getSpeed();
+        this.weapon = new ShipWeapon(shipType);
         this.spriteType = SpriteType.Ship;
         this.destructionCooldown = Core.getCooldown(STUN_DURATION);
         this.invulnerabilityCooldown =
                 Core.getCooldown(INVULNERABILITY_DURATION);
         this.damageFeedbackCooldown = Core.getCooldown(DAMAGE_FEEDBACK_DURATION);
-        this.grenadeCooldown = Core.getCooldown(GRENADE_COOLDOWN);
     }
 
     /**
@@ -227,82 +185,8 @@ public class Ship extends Entity {
      * @return Number of bullets added to the screen.
      */
     public final int shoot(final Set<Bullet> bullets) {
-        if (this.chameleonHullActive) {
-            return 0;
-        }
-
-        long currentTime = GameClock.currentTimeMillis();
-
-        int interval = this.shootingInterval;
-
-        if (this.hyperfireEnabled) {
-            interval = (int) (this.shootingInterval * 0.40);
-        }
-
-        if (lastShotTime != 0 && currentTime - lastShotTime < interval) {
-            return 0;
-        }
-
-        if (!this.weaponHeat.canShoot(currentTime)) {
-            return 0;
-        }
-
-        lastShotTime = currentTime;
-        this.weaponHeat.addShot(currentTime);
-
-        int x = this.positionX + this.width / 2;
-        int y = this.positionY;
-
-        // A MULTI shot spreads sideways and owes no follow-up bullets.
-        if (this.currentBulletType == BulletType.MULTI) {
-            int count = 0;
-            if (bullets.add(BulletPool.getBullet(x, y, this.bulletSpeed, -2,
-                    Bullet.Owner.PLAYER)))
-                count++;
-            if (bullets.add(BulletPool.getBullet(x, y, this.bulletSpeed, 0,
-                    Bullet.Owner.PLAYER)))
-                count++;
-            if (bullets.add(BulletPool.getBullet(x, y, this.bulletSpeed, 2,
-                    Bullet.Owner.PLAYER)))
-                count++;
-            return count;
-        }
-
-        int added = addPlayerBullets(bullets, x, y);
-
-        this.remainingShots = this.currentBulletType.getShotCount() - 1;
-        this.nextShotTime = currentTime
-                + this.currentBulletType.getShotDelay();
-
-        return added;
-    }
-
-    /**
-     * Adds the bullets of one straight shot: one bullet, or two parallel
-     * bullets while the Twin Cannon is active.
-     *
-     * @param bullets
-     *            Bullets on screen, to add the new bullets.
-     * @param x
-     *            Center of the shot on the X axis.
-     * @param y
-     *            Starting position of the shot on the Y axis.
-     * @return Number of bullets added.
-     */
-    private int addPlayerBullets(final Set<Bullet> bullets, final int x,
-            final int y) {
-        if (this.twinCannonActive) {
-            int count = 0;
-            if (bullets.add(BulletPool.getBullet(x - TWIN_CANNON_OFFSET, y,
-                    this.bulletSpeed, Bullet.Owner.PLAYER)))
-                count++;
-            if (bullets.add(BulletPool.getBullet(x + TWIN_CANNON_OFFSET, y,
-                    this.bulletSpeed, Bullet.Owner.PLAYER)))
-                count++;
-            return count;
-        }
-        return bullets.add(BulletPool.getBullet(x, y, this.bulletSpeed,
-                Bullet.Owner.PLAYER)) ? 1 : 0;
+        return this.weapon.shoot(bullets, this.positionX + this.width / 2,
+                this.positionY, this.chameleonHullActive);
     }
 
     /**
@@ -313,28 +197,9 @@ public class Ship extends Entity {
      * @return Number of bullets added to the screen.
      */
     public final int updateBurst(final Set<Bullet> bullets) {
-        // The Chameleon Hull blocks shoot(), so it has to block the rest of
-        // a burst too. The shots are cancelled when it is picked up, and
-        // this guard keeps the rule true however updateBurst is reached.
-        if (this.remainingShots <= 0 || this.isDestroyed()
-                || this.chameleonHullActive) {
-            return 0;
-        }
-
-        long currentTime = GameClock.currentTimeMillis();
-
-        if (currentTime < this.nextShotTime) {
-            return 0;
-        }
-
-        int added = addPlayerBullets(bullets,
-                this.positionX + this.width / 2, this.positionY);
-
-        this.remainingShots--;
-        this.nextShotTime = currentTime
-                + this.currentBulletType.getShotDelay();
-
-        return added;
+        return this.weapon.updateBurst(bullets,
+                this.positionX + this.width / 2, this.positionY,
+                this.chameleonHullActive || this.isDestroyed());
     }
 
     /**
@@ -343,14 +208,14 @@ public class Ship extends Entity {
      * @param enabled True to enable Hyperfire, false to disable it.
      */
     public final void setHyperfireEnabled(final boolean enabled) {
-        this.hyperfireEnabled = enabled;
+        this.weapon.setHyperfireEnabled(enabled);
     }
 
     /**
      * Checks whether Hyperfire is currently enabled.
      */
     public final boolean isHyperfireEnabled() {
-        return this.hyperfireEnabled;
+        return this.weapon.isHyperfireEnabled();
     }
 
     /**
@@ -360,7 +225,7 @@ public class Ship extends Entity {
      *            True to shoot two parallel bullets.
      */
     public final void setTwinCannonActive(final boolean active) {
-        this.twinCannonActive = active;
+        this.weapon.setTwinCannonActive(active);
     }
 
     /**
@@ -369,7 +234,7 @@ public class Ship extends Entity {
      * @return True if the ship shoots two parallel bullets.
      */
     public final boolean isTwinCannonActive() {
-        return this.twinCannonActive;
+        return this.weapon.isTwinCannonActive();
     }
 
     /**
@@ -379,8 +244,7 @@ public class Ship extends Entity {
      *            Number of grenades to add.
      */
     public final void addGrenades(final int amount) {
-        this.grenadeCount = Math.min(MAX_GRENADES,
-                this.grenadeCount + amount);
+        this.weapon.addGrenades(amount);
     }
 
     /**
@@ -389,7 +253,7 @@ public class Ship extends Entity {
      * @return Number of grenades left.
      */
     public final int getGrenadeCount() {
-        return this.grenadeCount;
+        return this.weapon.getGrenadeCount();
     }
 
     /**
@@ -404,18 +268,10 @@ public class Ship extends Entity {
      * @return True if a grenade was launched.
      */
     public final boolean launchGrenade(final Set<Grenade> grenades,
-            final int detonationY) {
-        if (this.chameleonHullActive || isDestroyed()) {
-            return false;
-        }
-        if (this.grenadeCount > 0 && this.grenadeCooldown.checkFinished()) {
-            this.grenadeCooldown.reset();
-            this.grenadeCount--;
-            grenades.add(new Grenade(this.positionX + this.width / 2,
-                    this.positionY, detonationY));
-            return true;
-        }
-        return false;
+                                       final int detonationY) {
+        return this.weapon.launchGrenade(grenades,
+                this.positionX + this.width / 2, this.positionY, detonationY,
+                this.chameleonHullActive || this.isDestroyed());
     }
 
     /**
@@ -458,7 +314,7 @@ public class Ship extends Entity {
         }
 
         // The Twin Cannon buff expires when a life is lost.
-        this.twinCannonActive = false;
+        this.weapon.setTwinCannonActive(false);
         deactivateChameleonHull();
         this.destructionCooldown.reset();
         this.invulnerabilityCooldown.reset();
@@ -508,7 +364,7 @@ public class Ship extends Entity {
      * @return Weapon heat of this ship.
      */
     public final WeaponHeat getWeaponHeat() {
-        return this.weaponHeat;
+        return this.weapon.getWeaponHeat();
     }
 
     /**
@@ -518,12 +374,7 @@ public class Ship extends Entity {
      *                   New bullet type.
      */
     public final void setBulletType(final BulletType bulletType) {
-        if (bulletType == null)
-            throw new IllegalArgumentException("Bullet type cannot be null.");
-        this.currentBulletType = bulletType;
-        this.bulletSpeed = bulletType.getSpeed();
-        this.remainingShots = 0;
-        this.nextShotTime = 0;
+        this.weapon.setBulletType(bulletType);
     }
 
     /**
@@ -533,12 +384,12 @@ public class Ship extends Entity {
      * @return Current bullet type.
      */
     public final BulletType getCurrentBulletType() {
-        return this.currentBulletType;
+        return this.weapon.getCurrentBulletType();
     }
 
     /** @return Time between shots in milliseconds. */
     public final int getShootingInterval() {
-        return this.shootingInterval;
+        return this.weapon.getShootingInterval();
     }
 
     /** @return Baseline movement speed. */
@@ -548,7 +399,7 @@ public class Ship extends Entity {
 
     /** @return Baseline time between shots in milliseconds. */
     public final int getBaseShootingInterval() {
-        return this.baseShootingInterval;
+        return this.weapon.getBaseShootingInterval();
     }
 
     /**
@@ -591,10 +442,7 @@ public class Ship extends Entity {
      *                                  If the interval is not positive.
      */
     public final void setShootingInterval(final int shootingInterval) {
-        if (shootingInterval <= 0)
-            throw new IllegalArgumentException(
-                    "Shooting interval must be positive (milliseconds).");
-        this.shootingInterval = shootingInterval;
+        this.weapon.setShootingInterval(shootingInterval);
     }
 
     /**
@@ -606,16 +454,13 @@ public class Ship extends Entity {
      *                                  If the baseline interval is not positive.
      */
     public final void setBaseShootingInterval(final int shootingInterval) {
-        if (shootingInterval <= 0)
-            throw new IllegalArgumentException(
-                    "Base shooting interval must be positive (milliseconds).");
-        this.baseShootingInterval = shootingInterval;
+        this.weapon.setBaseShootingInterval(shootingInterval);
     }
 
     /** Restores the current speed and shooting interval to their baselines. */
     public final void restoreBaseStats() {
         this.speed = this.baseSpeed;
-        setShootingInterval(this.baseShootingInterval);
+        this.weapon.restoreBaseShootingInterval();
         this.baseStatsRestoreVersion++;
     }
 
@@ -649,8 +494,7 @@ public class Ship extends Entity {
      * lost rather than fired once shooting is allowed again.
      */
     public final void cancelBurst() {
-        this.remainingShots = 0;
-        this.nextShotTime = 0;
+        this.weapon.cancelBurst();
     }
 
     public final void activateChameleonHull() {
@@ -757,15 +601,7 @@ public class Ship extends Entity {
         this.destructionCooldown.pauseFor(pausedMillis);
         this.invulnerabilityCooldown.pauseFor(pausedMillis);
         this.damageFeedbackCooldown.pauseFor(pausedMillis);
-        this.grenadeCooldown.pauseFor(pausedMillis);
-
-        if (this.lastShotTime != 0) {
-            this.lastShotTime += pausedMillis;
-        }
-
-        if (this.nextShotTime != 0) {
-            this.nextShotTime += pausedMillis;
-        }
+        this.weapon.pauseTimers(pausedMillis);
 
         if (this.damageFeedbackStartTime != 0) {
             this.damageFeedbackStartTime += pausedMillis;
