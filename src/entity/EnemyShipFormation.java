@@ -23,7 +23,7 @@ import audio.AudioManager;
  * @author <a href="mailto:RobertoIA1987@gmail.com">Roberto Izquierdo Amo</a>
  *
  */
-public class EnemyShipFormation implements Iterable<EnemyShip> {
+public class  EnemyShipFormation implements Iterable<EnemyShip> {
 
 	/** Distance between ships. */
 	private static final int SEPARATION_DISTANCE = 40;
@@ -230,6 +230,11 @@ private int getBulletSpeed() {
         // Initial position of the diagonal movement.
         this.diagonalBaseY = this.positionY;
 		this.shooters = new ArrayList<EnemyShip>();
+		initializeShips(wave);
+	}
+
+	/** Creates the ships, formation bounds and initial shooters. */
+	private void initializeShips(final WaveDefinition wave) {
 		EnemyType enemyType;
 
 		this.logger.info("Initializing " + nShipsWide + "x" + nShipsHigh
@@ -495,127 +500,127 @@ private int getBulletSpeed() {
 	/**
 	 * Updates the position of the ships.
 	 */
-	public final void update() {
-		if(this.shootingCooldown == null) {
-			this.shootingCooldown = Core.getVariableCooldown(shootingInterval,
-					shootingVariance);
-			this.shootingCooldown.reset();
-		}
+    public final void update() {
+        initializeShootingCooldown();
+        if (this.initialShipCount == 0) {
+            return;
+        }
 
-		// Keep updating a defeated formation so its explosions can be removed
-		// while the screen is still waiting for a boss to be defeated.
-		if (this.initialShipCount == 0)
-			return;
-		cleanUp();
+        // Keep cleaning up a defeated formation while the boss is still alive.
+        cleanUp();
+        updateMovementSpeed();
+        this.movementInterval++;
+        if (this.movementInterval < STEP_INTERVAL) {
+            return;
+        }
+        this.movementInterval = 0;
 
-		int movementX = 0;
-		int movementY = 0;
-		double remainingProportion = (double) this.shipCount
-				/ this.initialShipCount;
-		this.movementSpeed = (int) (Math.pow(remainingProportion, 2)
-				* this.baseSpeed);
-		this.movementSpeed += MINIMUM_SPEED;
+        int[] movement = calculateMovement();
+        this.positionX += movement[0];
+        this.positionY += movement[1];
+        removeDestroyedShips();
+        moveShips(movement[0], movement[1]);
+    }
 
-        movementInterval++;
+    /** Initializes the shared shooting cooldown only once. */
+    private void initializeShootingCooldown() {
+        if (this.shootingCooldown == null) {
+            this.shootingCooldown = Core.getVariableCooldown(
+                    this.shootingInterval, this.shootingVariance);
+            this.shootingCooldown.reset();
+        }
+    }
 
-        // Every pattern steps at the same short interval, which keeps the
-        // movement smooth. movementSpeed is not thrown away with the long
-        // delay it used to set: scaledStep() reads it and lengthens the
-        // step instead, so the stage setting and the speed-up as enemies
-        // are defeated reach each pattern through the distance covered per
-        // step rather than through the pause between steps.
-        final int movementDelay = STEP_INTERVAL;
+    /** Adjusts movement speed using the proportion of surviving ships. */
+    private void updateMovementSpeed() {
+        double remainingProportion = (double) this.shipCount / this.initialShipCount;
+        this.movementSpeed = (int) (Math.pow(remainingProportion, 2) * this.baseSpeed);
+        this.movementSpeed += MINIMUM_SPEED;
+    }
 
-        if (movementInterval >= movementDelay) {
-            movementInterval = 0;
+    /** Calculates one step using the current movement pattern. */
+    private int[] calculateMovement() {
+        if (this.movementPattern == MovementPattern.WAVE_BOUNCE) {
+            return moveWaveBounce();
+        }
+        if (this.movementPattern == MovementPattern.DIAGONAL_BOUNCE) {
+            return moveDiagonalBounce();
+        }
+        return moveClassic();
+    }
 
-            if (this.movementPattern == MovementPattern.WAVE_BOUNCE) {
-                int[] waveMovement = moveWaveBounce();
-                movementX = waveMovement[0];
-                movementY = waveMovement[1];
-            } else if (this.movementPattern == MovementPattern.DIAGONAL_BOUNCE) {
-                int[] diagonalMovement = moveDiagonalBounce();
-                movementX = diagonalMovement[0];
-                movementY = diagonalMovement[1];
-            } else {
+    /** Calculates a classic step without overshooting a side or descent altitude. */
+    private int[] moveClassic() {
+        updateClassicDirection();
+        if (this.currentDirection == Direction.RIGHT) {
+            int distance = screen.getWidth() - SIDE_MARGIN - (positionX + this.width);
+            return new int[] {Math.min(scaledStep(X_SPEED), Math.max(1, distance)), 0};
+        }
+        if (this.currentDirection == Direction.LEFT) {
+            int distance = positionX - SIDE_MARGIN;
+            return new int[] {-Math.min(scaledStep(X_SPEED), Math.max(1, distance)), 0};
+        }
+        int distance = DESCENT_DISTANCE - floorMod(positionY, DESCENT_DISTANCE);
+        return new int[] {0, Math.min(scaledStep(Y_SPEED), distance)};
+    }
 
-			boolean isAtBottom = positionY
-					+ this.height > screen.getHeight() - BOTTOM_MARGIN;
-			boolean isAtRightSide = positionX
-					+ this.width >= screen.getWidth() - SIDE_MARGIN;
-			boolean isAtLeftSide = positionX <= SIDE_MARGIN;
-			boolean isAtHorizontalAltitude = positionY % DESCENT_DISTANCE == 0;
+    /** Changes direction at the same boundaries as the original classic pattern. */
+    private void updateClassicDirection() {
+        if (this.currentDirection == Direction.DOWN) {
+            if (positionY % DESCENT_DISTANCE == 0) {
+                boolean wasMovingRight = this.previousDirection == Direction.RIGHT;
+                this.currentDirection = wasMovingRight ? Direction.LEFT : Direction.RIGHT;
+                this.logger.info(wasMovingRight
+                        ? "Formation now moving left 1" : "Formation now moving right 2");
+            }
+            return;
+        }
 
-			if (currentDirection == Direction.DOWN) {
-				if (isAtHorizontalAltitude)
-					if (previousDirection == Direction.RIGHT) {
-						currentDirection = Direction.LEFT;
-						this.logger.info("Formation now moving left 1");
-					} else {
-						currentDirection = Direction.RIGHT;
-						this.logger.info("Formation now moving right 2");
-					}
-			} else if (currentDirection == Direction.LEFT) {
-				if (isAtLeftSide)
-					if (!isAtBottom) {
-						previousDirection = currentDirection;
-						currentDirection = Direction.DOWN;
-						this.logger.info("Formation now moving down 3");
-					} else {
-						currentDirection = Direction.RIGHT;
-						this.logger.info("Formation now moving right 4");
-					}
-			} else {
-				if (isAtRightSide)
-					if (!isAtBottom) {
-						previousDirection = currentDirection;
-						currentDirection = Direction.DOWN;
-						this.logger.info("Formation now moving down 5");
-					} else {
-						currentDirection = Direction.LEFT;
-						this.logger.info("Formation now moving left 6");
-					}
-			}
+        boolean movingLeft = this.currentDirection == Direction.LEFT;
+        boolean atSide = movingLeft
+                ? positionX <= SIDE_MARGIN
+                : positionX + this.width >= screen.getWidth() - SIDE_MARGIN;
+        if (!atSide) {
+            return;
+        }
 
-			// The step is cut short rather than overshooting a side or a
-			// descent altitude, so the formation lands exactly on them.
-			if (currentDirection == Direction.RIGHT)
-				movementX = Math.min(scaledStep(X_SPEED), Math.max(1,
-						screen.getWidth() - SIDE_MARGIN
-								- (positionX + this.width)));
-			else if (currentDirection == Direction.LEFT)
-				movementX = -Math.min(scaledStep(X_SPEED),
-						Math.max(1, positionX - SIDE_MARGIN));
-			else
-				movementY = Math.min(scaledStep(Y_SPEED), DESCENT_DISTANCE
-						- floorMod(positionY, DESCENT_DISTANCE));
-			}
+        boolean atBottom = positionY + this.height > screen.getHeight() - BOTTOM_MARGIN;
+        if (!atBottom) {
+            this.previousDirection = this.currentDirection;
+            this.currentDirection = Direction.DOWN;
+            this.logger.info(movingLeft
+                    ? "Formation now moving down 3" : "Formation now moving down 5");
+        } else {
+            this.currentDirection = movingLeft ? Direction.RIGHT : Direction.LEFT;
+            this.logger.info(movingLeft
+                    ? "Formation now moving right 4" : "Formation now moving left 6");
+        }
+    }
 
-			positionX += movementX;
-			positionY += movementY;
+    /** Removes destroyed ships before moving the remaining ships. */
+    private void removeDestroyedShips() {
+        for (List<EnemyShip> column : this.enemyShips) {
+            List<EnemyShip> destroyed = new ArrayList<EnemyShip>();
+            for (EnemyShip ship : column) {
+                if (ship != null && ship.isDestroyed()) {
+                    destroyed.add(ship);
+                    this.logger.info("Removed enemy " + column.indexOf(ship)
+                            + " from column " + this.enemyShips.indexOf(column));
+                }
+            }
+            column.removeAll(destroyed);
+        }
+    }
 
-			// Cleans explosions.
-			List<EnemyShip> destroyed;
-			for (List<EnemyShip> column : this.enemyShips) {
-				destroyed = new ArrayList<EnemyShip>();
-				for (EnemyShip ship : column) {
-					if (ship != null && ship.isDestroyed()) {
-						destroyed.add(ship);
-						this.logger.info("Removed enemy "
-								+ column.indexOf(ship) + " from column "
-								+ this.enemyShips.indexOf(column));
-					}
-				}
-				column.removeAll(destroyed);
-			}
-
-			for (List<EnemyShip> column : this.enemyShips)
-				for (EnemyShip enemyShip : column) {
-					enemyShip.move(movementX, movementY);
-					enemyShip.update();
-				}
-		}
-	}
+    /** Moves and updates each remaining ship once per movement step. */
+    private void moveShips(final int movementX, final int movementY) {
+        for (List<EnemyShip> column : this.enemyShips) {
+            for (EnemyShip enemyShip : column) {
+                enemyShip.move(movementX, movementY);
+                enemyShip.update();
+            }
+        }
+    }
 
 	/**
 	 * Cleans empty columns, adjusts the width and height of the formation.
